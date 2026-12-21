@@ -10,3 +10,7 @@ services:
         value: 24.24.0
       - key: MANAGER_PIN
         sync: false
+      - key: NOTIFY_WEBHOOK_URL
+        sync: false
+      - key: NOTIFY_WEBHOOK_SECRET
+        sync: false

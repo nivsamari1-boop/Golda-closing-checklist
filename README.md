@@ -18,6 +18,8 @@ npm start
 
 הגדירו את קוד המנהל במשתנה הסביבה `MANAGER_PIN`. בלי הקוד הזה ממשק הניהול נחסם. הנתונים נשמרים בתיקייה `data/` (מסד SQLite ותמונות), אלא אם הוגדר `DATA_DIR`.
 
+כדי לשלוח התראה למנהל בכל שליחת דוח סגירה, הגדירו `NOTIFY_WEBHOOK_URL`. אפשר לחתום את הבקשה עם `NOTIFY_WEBHOOK_SECRET`. אל תכניסו כתובת או סוד לקוד המקור.
+
 ```bash
 MANAGER_PIN=your-pin npm start
 ```
@@ -30,6 +32,7 @@ Web Service עם Node:
 - Start Command: `npm start`
 - Health Check Path: `/api/health`
 - Environment: הגדירו `MANAGER_PIN` לקוד המנהל. אל תכניסו את הקוד לקוד המקור.
+- התראות: הגדירו `NOTIFY_WEBHOOK_URL` ו־`NOTIFY_WEBHOOK_SECRET` בלוח הבקרה. אל תכניסו אותם לקוד המקור.
 
 השרת מאזין ל־`0.0.0.0` ול־`PORT` שמגיע מ־Render. כדי שהדוחות והתמונות יישמרו אחרי ריסטארט, חברו דיסק קבוע והגדירו `DATA_DIR` לנתיב של הדיסק, למשל `/var/data`.
 

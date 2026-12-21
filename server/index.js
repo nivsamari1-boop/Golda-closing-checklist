@@ -20,6 +20,7 @@ import {
   setSessionCookie,
 } from './auth.js';
 import { getChecklist, moveRow, nextSortOrder, openDatabase } from './db.js';
+import { notifyClosingReportSubmitted } from './notify.js';
 import { israelDateString } from './time.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -366,6 +367,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
       sections: snapshotSections,
     };
 
+    let reportId;
     db.exec('BEGIN');
     try {
       const result = db
@@ -374,7 +376,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
         .run(submittedAt, dateIsrael, employeeNames, shiftManager, notes, JSON.stringify(snapshot));
-      const reportId = Number(result.lastInsertRowid);
+      reportId = Number(result.lastInsertRowid);
       const insertPhoto = db.prepare(
         `INSERT INTO report_photos (report_id, photo_id, filename, section_title, task_title, task_id, required)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -397,11 +399,27 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
       }
 
       db.exec('COMMIT');
-      res.status(201).json({ id: reportId, submittedAt, dateIsrael });
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
+
+    const photoCount = snapshotSections.reduce(
+      (sum, section) =>
+        sum + section.tasks.reduce((taskSum, task) => taskSum + (task.photos?.length || 0), 0),
+      0,
+    );
+    res.status(201).json({ id: reportId, submittedAt, dateIsrael });
+    notifyClosingReportSubmitted({
+      reportId,
+      dateIsrael,
+      submittedAt,
+      employees: employeeNames,
+      shiftManager,
+      notes,
+      totalTasks: tasks.length,
+      photoCount,
+    });
   });
 
   app.get('/api/reports', requireManager, (req, res) => {

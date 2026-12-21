@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { SESSION_COOKIE } from './auth.js';
 import { createApp } from './index.js';
+import { BRANCH_NAME, MANAGE_URL } from './notify.js';
 import { countSeedPhotos, countSeedTasks, SEED_SECTIONS } from './seed.js';
+import { formatIsraelDateTime } from './time.js';
 
 const TINY_JPEG = Buffer.from(
   '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/aAAgBAQABPxA=',
@@ -19,6 +23,8 @@ let dataDir;
 let managerCookie = '';
 
 before(async () => {
+  delete process.env.NOTIFY_WEBHOOK_URL;
+  delete process.env.NOTIFY_WEBHOOK_SECRET;
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golda-test-'));
   const app = createApp({ dataDir, managerPin: TEST_PIN });
   await new Promise((resolve) => {
@@ -326,4 +332,216 @@ test('persists data after reopening the same database directory', async () => {
   const body = await response.json();
   assert.equal(body.reports.length, 1);
   await new Promise((resolve, reject) => reopen.close((error) => (error ? reject(error) : resolve())));
+});
+
+async function withEnv(vars, run) {
+  const previous = {};
+  for (const [key, value] of Object.entries(vars)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+async function listenHttp(handler) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/webhook`,
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+        server.closeAllConnections?.();
+      }),
+  };
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('timed out waiting for condition');
+}
+
+async function submitFullClosingReport(url, overrides = {}) {
+  const checklistResponse = await fetch(`${url}/api/checklist`);
+  const checklist = await checklistResponse.json();
+  const tasks = checklist.sections.flatMap((section) => section.tasks);
+  const photoIdsByTask = {};
+
+  for (const task of tasks.filter((item) => item.requiresPhoto)) {
+    const form = new FormData();
+    form.append('photo', new Blob([TINY_JPEG], { type: 'image/jpeg' }), 'proof.jpg');
+    const uploaded = await fetch(`${url}/api/photos`, { method: 'POST', body: form });
+    const uploadedBody = await uploaded.json();
+    assert.equal(uploaded.status, 201);
+    photoIdsByTask[task.id] = [uploadedBody.id];
+  }
+
+  const started = Date.now();
+  const response = await fetch(`${url}/api/reports`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      employeeNames: overrides.employeeNames || 'נועה ויואב',
+      shiftManager: overrides.shiftManager || 'ניב',
+      notes: overrides.notes ?? 'חסר חלב שיבולת שועל',
+      items: tasks.map((task) => ({
+        taskId: task.id,
+        checked: true,
+        photoIds: photoIdsByTask[task.id] || [],
+      })),
+    }),
+  });
+  const body = await response.json();
+  return { response, body, elapsedMs: Date.now() - started, taskCount: tasks.length, photoCount: 12 };
+}
+
+function verifyGoldaSignature(header, rawBody, secret) {
+  assert.match(header, /^t=\d+,v1=[0-9a-f]+$/);
+  const match = header.match(/^t=(\d+),v1=([0-9a-f]+)$/);
+  const timestamp = match[1];
+  const digest = match[2];
+  const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
+  assert.equal(digest, expected);
+  const ageSec = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
+  assert.ok(ageSec <= 30, `signature timestamp drifted by ${ageSec}s`);
+}
+
+test('sends a signed webhook after a closing report is submitted', async () => {
+  const received = [];
+  const webhook = await listenHttp(async (req, res) => {
+    received.push({
+      method: req.method,
+      headers: req.headers,
+      body: await readRequestBody(req),
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+
+  try {
+    await withEnv(
+      {
+        NOTIFY_WEBHOOK_URL: `  ${webhook.url}  `,
+        NOTIFY_WEBHOOK_SECRET: '  test-webhook-secret  ',
+      },
+      async () => {
+        await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+          const submitted = await submitFullClosingReport(url);
+          assert.equal(submitted.response.status, 201);
+          await waitFor(() => received.length === 1);
+
+          const delivery = received[0];
+          assert.equal(delivery.method, 'POST');
+          assert.equal(delivery.headers['content-type'], 'application/json');
+          verifyGoldaSignature(delivery.headers['x-golda-signature'], delivery.body, 'test-webhook-secret');
+
+          const payload = JSON.parse(delivery.body);
+          assert.equal(payload.event, 'closing_report_submitted');
+          assert.equal(payload.branch, BRANCH_NAME);
+          assert.equal(payload.reportId, submitted.body.id);
+          assert.equal(payload.dateIsrael, submitted.body.dateIsrael);
+          assert.equal(payload.submittedAtIsrael, formatIsraelDateTime(submitted.body.submittedAt));
+          assert.equal(payload.employees, 'נועה ויואב');
+          assert.equal(payload.shiftManager, 'ניב');
+          assert.equal(payload.notes, 'חסר חלב שיבולת שועל');
+          assert.equal(payload.totalTasks, submitted.taskCount);
+          assert.equal(payload.photoCount, submitted.photoCount);
+          assert.equal(payload.manageUrl, MANAGE_URL);
+        });
+      },
+    );
+  } finally {
+    await webhook.close();
+  }
+});
+
+test('report submission succeeds when the webhook endpoint fails', async () => {
+  let hits = 0;
+  const webhook = await listenHttp(async (req, res) => {
+    hits += 1;
+    await readRequestBody(req);
+    res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end('nope');
+  });
+
+  try {
+    await withEnv({ NOTIFY_WEBHOOK_URL: webhook.url, NOTIFY_WEBHOOK_SECRET: undefined }, async () => {
+      await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+        const submitted = await submitFullClosingReport(url);
+        assert.equal(submitted.response.status, 201);
+        assert.equal(typeof submitted.body.id, 'number');
+        await waitFor(() => hits === 1);
+      });
+    });
+  } finally {
+    await webhook.close();
+  }
+});
+
+test('report submission succeeds when the webhook endpoint times out', async () => {
+  let hits = 0;
+  const webhook = await listenHttp(async (req) => {
+    hits += 1;
+    await readRequestBody(req);
+  });
+
+  try {
+    await withEnv({ NOTIFY_WEBHOOK_URL: webhook.url, NOTIFY_WEBHOOK_SECRET: undefined }, async () => {
+      await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+        const submitted = await submitFullClosingReport(url);
+        assert.equal(submitted.response.status, 201);
+        assert.equal(typeof submitted.body.id, 'number');
+        assert.ok(submitted.elapsedMs < 3000, `submission took ${submitted.elapsedMs}ms`);
+        await waitFor(() => hits === 1);
+      });
+    });
+  } finally {
+    await webhook.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+});
+
+test('report submission succeeds without an outbound webhook when NOTIFY_WEBHOOK_URL is unset', async () => {
+  let hits = 0;
+  const webhook = await listenHttp(async (req, res) => {
+    hits += 1;
+    await readRequestBody(req);
+    res.writeHead(200);
+    res.end('ok');
+  });
+
+  try {
+    await withEnv({ NOTIFY_WEBHOOK_URL: undefined, NOTIFY_WEBHOOK_SECRET: 'unused-secret' }, async () => {
+      await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+        const submitted = await submitFullClosingReport(url);
+        assert.equal(submitted.response.status, 201);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        assert.equal(hits, 0);
+      });
+    });
+  } finally {
+    await webhook.close();
+  }
 });
