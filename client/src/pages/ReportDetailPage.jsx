@@ -33,7 +33,7 @@ export default function ReportDetailPage() {
   async function copyWhatsApp() {
     if (!report) return;
     const lines = [
-      'צ׳ק ליסט סגירה – גולדה פיאנו',
+      `צ׳ק ליסט סגירה – ${report.branchName || 'גולדה'}`,
       `תאריך: ${formatIsraelDateTime(report.submittedAt)}`,
       `עובדים: ${report.employeeNames}`,
       `אחמ״ש: ${report.shiftManager}`,
@@ -75,6 +75,7 @@ export default function ReportDetailPage() {
       </Link>
       <article className="card report-detail">
         <p className="eyebrow">דוח סגירה #{report.id}</p>
+        <span className="branch-badge">{report.branchName}</span>
         <h2>{formatIsraelDateTime(report.submittedAt)}</h2>
         <p>
           עובדים: <strong>{report.employeeNames}</strong>

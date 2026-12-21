@@ -27,8 +27,11 @@ export async function logoutManager() {
   return parseResponse(await fetch('/api/manager/logout', { method: 'POST' }));
 }
 
-export async function fetchChecklist() {
-  return parseResponse(await fetch('/api/checklist'));
+export async function fetchChecklist(branchId = '') {
+  const params = new URLSearchParams();
+  if (branchId) params.set('branch', branchId);
+  const query = params.toString();
+  return parseResponse(await fetch(`/api/checklist${query ? `?${query}` : ''}`));
 }
 
 export async function uploadPhoto(blob, filename = 'photo.jpg') {
@@ -56,10 +59,11 @@ export async function submitReport(payload) {
   );
 }
 
-export async function fetchReports({ date = '', q = '' } = {}) {
+export async function fetchReports({ date = '', q = '', branch = '' } = {}) {
   const params = new URLSearchParams();
   if (date) params.set('date', date);
   if (q) params.set('q', q);
+  if (branch) params.set('branch', branch);
   const query = params.toString();
   return parseResponse(await fetch(`/api/reports${query ? `?${query}` : ''}`));
 }
@@ -68,12 +72,12 @@ export async function fetchReport(id) {
   return parseResponse(await fetch(`/api/reports/${id}`));
 }
 
-export async function createSection(title) {
+export async function createSection(title, branchId = '') {
   return parseResponse(
     await fetch('/api/sections', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, branchId: branchId || undefined }),
     }),
   );
 }

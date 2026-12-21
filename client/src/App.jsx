@@ -10,6 +10,8 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<ChecklistPage />} />
+      <Route path="/piano" element={<ChecklistPage branchId="piano" lockedBranch />} />
+      <Route path="/haari" element={<ChecklistPage branchId="haari" lockedBranch />} />
       <Route path="/success/:id" element={<SuccessPage />} />
       <Route path="/manage" element={<ManagerLayout />}>
         <Route index element={<Navigate to="reports" replace />} />

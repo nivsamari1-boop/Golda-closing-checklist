@@ -1,8 +1,16 @@
-const DRAFT_KEY = 'golda-piano-closing-draft-v1';
+import { DEFAULT_BRANCH_ID } from './branches.js';
 
-export function emptyDraft(dateIsrael) {
+const DRAFT_KEY_PREFIX = 'golda-closing-draft-v1';
+const LEGACY_PIANO_DRAFT_KEY = 'golda-piano-closing-draft-v1';
+
+function draftKey(branchId = DEFAULT_BRANCH_ID) {
+  return `${DRAFT_KEY_PREFIX}:${branchId || DEFAULT_BRANCH_ID}`;
+}
+
+export function emptyDraft(dateIsrael, branchId = DEFAULT_BRANCH_ID) {
   return {
     dateIsrael,
+    branchId: branchId || DEFAULT_BRANCH_ID,
     employeeNames: '',
     shiftManager: '',
     notes: '',
@@ -12,31 +20,53 @@ export function emptyDraft(dateIsrael) {
   };
 }
 
-export function loadDraft(dateIsrael) {
+function parseDraft(raw, dateIsrael, branchId) {
+  if (!raw) return null;
+  const parsed = JSON.parse(raw);
+  if (!parsed || parsed.dateIsrael !== dateIsrael) return emptyDraft(dateIsrael, branchId);
+  return {
+    ...emptyDraft(dateIsrael, branchId),
+    ...parsed,
+    branchId,
+    checked: parsed.checked || {},
+    photos: parsed.photos || {},
+  };
+}
+
+export function loadDraft(dateIsrael, branchId = DEFAULT_BRANCH_ID) {
+  const resolvedBranchId = branchId || DEFAULT_BRANCH_ID;
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
-    if (!raw) return emptyDraft(dateIsrael);
-    const parsed = JSON.parse(raw);
-    if (!parsed || parsed.dateIsrael !== dateIsrael) return emptyDraft(dateIsrael);
-    return {
-      ...emptyDraft(dateIsrael),
-      ...parsed,
-      checked: parsed.checked || {},
-      photos: parsed.photos || {},
-    };
+    const current = parseDraft(localStorage.getItem(draftKey(resolvedBranchId)), dateIsrael, resolvedBranchId);
+    if (current) return current;
+
+    if (resolvedBranchId === DEFAULT_BRANCH_ID) {
+      const legacy = parseDraft(localStorage.getItem(LEGACY_PIANO_DRAFT_KEY), dateIsrael, resolvedBranchId);
+      if (legacy) {
+        saveDraft(legacy, resolvedBranchId);
+        localStorage.removeItem(LEGACY_PIANO_DRAFT_KEY);
+        return legacy;
+      }
+    }
+
+    return emptyDraft(dateIsrael, resolvedBranchId);
   } catch {
-    return emptyDraft(dateIsrael);
+    return emptyDraft(dateIsrael, resolvedBranchId);
   }
 }
 
-export function saveDraft(draft) {
-  const next = { ...draft, updatedAt: new Date().toISOString() };
-  localStorage.setItem(DRAFT_KEY, JSON.stringify(next));
+export function saveDraft(draft, branchId = draft?.branchId || DEFAULT_BRANCH_ID) {
+  const resolvedBranchId = branchId || DEFAULT_BRANCH_ID;
+  const next = { ...draft, branchId: resolvedBranchId, updatedAt: new Date().toISOString() };
+  localStorage.setItem(draftKey(resolvedBranchId), JSON.stringify(next));
   return next;
 }
 
-export function clearDraft() {
-  localStorage.removeItem(DRAFT_KEY);
+export function clearDraft(branchId = DEFAULT_BRANCH_ID) {
+  const resolvedBranchId = branchId || DEFAULT_BRANCH_ID;
+  localStorage.removeItem(draftKey(resolvedBranchId));
+  if (resolvedBranchId === DEFAULT_BRANCH_ID) {
+    localStorage.removeItem(LEGACY_PIANO_DRAFT_KEY);
+  }
 }
 
 export function pruneDraftToChecklist(draft, sections) {

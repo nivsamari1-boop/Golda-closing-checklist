@@ -117,6 +117,50 @@ h2 {
   align-items: flex-start;
 }
 
+.branch-switcher,
+.branch-filter {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.branch-filter {
+  margin: 0 0 14px;
+}
+
+.branch-switch {
+  flex: 1;
+  border: 0;
+  background: var(--cream-deep);
+  color: var(--chocolate);
+  border-radius: 14px;
+  min-height: 42px;
+  padding: 8px 12px;
+  font-weight: 800;
+}
+
+.branch-switch.active {
+  background: var(--espresso);
+  color: var(--gold-soft);
+}
+
+.branch-header {
+  margin: 6px 0 0;
+  font-weight: 800;
+  color: var(--chocolate);
+}
+
+.branch-badge {
+  display: inline-flex;
+  margin-top: 8px;
+  background: var(--gold-soft);
+  color: var(--chocolate);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
 .progress-pills {
   margin-top: 10px;
 }

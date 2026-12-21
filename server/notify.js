@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
+import { BRANCHES, DEFAULT_BRANCH_ID, getBranch } from '../shared/branches.js';
 import { formatIsraelDateTime } from './time.js';
 
-export const BRANCH_NAME = 'גולדה פיאנו נתניה';
+export const BRANCH_NAME = BRANCHES[DEFAULT_BRANCH_ID].name;
 export const MANAGE_URL = 'https://golda-closing-checklist.onrender.com/manage';
 export const WEBHOOK_TIMEOUT_MS = 8000;
 
@@ -22,10 +23,14 @@ export function buildClosingReportPayload({
   notes,
   totalTasks,
   photoCount,
+  branchId = DEFAULT_BRANCH_ID,
+  branch,
 }) {
+  const resolved = getBranch(branchId) || BRANCHES[DEFAULT_BRANCH_ID];
   return {
     event: 'closing_report_submitted',
-    branch: BRANCH_NAME,
+    branch: branch || resolved.name,
+    branchId: resolved.id,
     reportId,
     dateIsrael,
     submittedAtIsrael: formatIsraelDateTime(submittedAt),

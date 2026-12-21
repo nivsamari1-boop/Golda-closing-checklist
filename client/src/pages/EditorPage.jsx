@@ -10,28 +10,31 @@ import {
   updateSection,
   updateTask,
 } from '../lib/api.js';
+import { BRANCH_LIST, DEFAULT_BRANCH_ID, getBranch } from '../lib/branches.js';
 
 export default function EditorPage() {
+  const [branchId, setBranchId] = useState(DEFAULT_BRANCH_ID);
   const [sections, setSections] = useState([]);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [newSectionTitle, setNewSectionTitle] = useState('');
   const [newTaskTitles, setNewTaskTitles] = useState({});
+  const branch = getBranch(branchId);
 
-  async function reload() {
-    const data = await fetchChecklist();
+  async function reload(nextBranchId = branchId) {
+    const data = await fetchChecklist(nextBranchId);
     setSections(data.sections);
   }
 
   useEffect(() => {
-    reload().catch((err) => setError(err.message));
-  }, []);
+    reload(branchId).catch((err) => setError(err.message));
+  }, [branchId]);
 
   async function run(action, successMessage) {
     setError('');
     try {
       await action();
-      await reload();
+      await reload(branchId);
       setStatus(successMessage);
       setTimeout(() => setStatus(''), 1600);
     } catch (err) {
@@ -41,8 +44,22 @@ export default function EditorPage() {
 
   return (
     <section className="manager-panel">
+      <div className="branch-filter" role="tablist" aria-label="בחירת סניף לעריכה">
+        {BRANCH_LIST.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={branchId === item.id}
+            className={`branch-switch ${branchId === item.id ? 'active' : ''}`}
+            onClick={() => setBranchId(item.id)}
+          >
+            {item.shortName}
+          </button>
+        ))}
+      </div>
       <div className="card">
-        <h2>עריכת תחנות ומשימות</h2>
+        <h2>עריכת תחנות ומשימות · {branch?.name}</h2>
         <p className="muted">השינויים נשמרים מיד וחלים על סגירות חדשות. דוחות שכבר נשלחו נשארים כמו שהם.</p>
         {status ? <div className="banner banner-ok">{status}</div> : null}
         {error ? <div className="banner banner-error">{error}</div> : null}
@@ -52,7 +69,7 @@ export default function EditorPage() {
             event.preventDefault();
             if (!newSectionTitle.trim()) return;
             run(async () => {
-              await createSection(newSectionTitle.trim());
+              await createSection(newSectionTitle.trim(), branchId);
               setNewSectionTitle('');
             }, 'התחנה נוספה');
           }}

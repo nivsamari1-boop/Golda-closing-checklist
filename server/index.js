@@ -19,7 +19,8 @@ import {
   SESSION_TTL_MS,
   setSessionCookie,
 } from './auth.js';
-import { getChecklist, moveRow, nextSortOrder, openDatabase } from './db.js';
+import { DEFAULT_BRANCH_ID, getBranch, resolveBranchId } from '../shared/branches.js';
+import { branchNameFor, getChecklist, moveRow, nextSortOrder, openDatabase } from './db.js';
 import { notifyClosingReportSubmitted } from './notify.js';
 import { israelDateString } from './time.js';
 
@@ -43,6 +44,13 @@ function cleanText(value, max = 500) {
 
 function photoPublicUrl(filename) {
   return `/uploads/${filename}`;
+}
+
+function requestedBranchId(value, { required = false } = {}) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return required ? null : DEFAULT_BRANCH_ID;
+  }
+  return resolveBranchId(value, null);
 }
 
 export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
@@ -156,19 +164,32 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
     res.json({ ok: true, authenticated: false });
   });
 
-  app.get('/api/checklist', (_req, res) => {
-    res.json({ sections: getChecklist(db), dateIsrael: israelDateString() });
+  app.get('/api/checklist', (req, res) => {
+    const branchId = requestedBranchId(req.query.branch);
+    if (!branchId) return jsonError(res, 400, 'סניף לא תקין');
+    const branch = getBranch(branchId);
+    res.json({
+      sections: getChecklist(db, branchId),
+      dateIsrael: israelDateString(),
+      branchId,
+      branchName: branch.name,
+    });
   });
 
   app.post('/api/sections', requireManager, (req, res) => {
     const title = cleanText(req.body?.title, 120);
     if (!title) return jsonError(res, 400, 'יש להזין שם לתחנה');
-    const sortOrder = nextSortOrder(db, 'sections');
-    const result = db.prepare('INSERT INTO sections (title, sort_order) VALUES (?, ?)').run(title, sortOrder);
+    const branchId = requestedBranchId(req.body?.branchId);
+    if (!branchId) return jsonError(res, 400, 'סניף לא תקין');
+    const sortOrder = nextSortOrder(db, 'sections', 'WHERE branch_id = ?', [branchId]);
+    const result = db
+      .prepare('INSERT INTO sections (title, sort_order, branch_id) VALUES (?, ?, ?)')
+      .run(title, sortOrder, branchId);
     res.status(201).json({
       id: Number(result.lastInsertRowid),
       title,
       sortOrder,
+      branchId,
       tasks: [],
     });
   });
@@ -196,9 +217,11 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
     const id = Number(req.params.id);
     const direction = req.body?.direction === 'up' ? 'up' : req.body?.direction === 'down' ? 'down' : null;
     if (!direction) return jsonError(res, 400, 'כיוון לא תקין');
-    const moved = moveRow(db, 'sections', id, direction);
+    const section = db.prepare('SELECT id, branch_id AS branchId FROM sections WHERE id = ?').get(id);
+    if (!section) return jsonError(res, 404, 'התחנה לא נמצאה');
+    const moved = moveRow(db, 'sections', id, direction, 'AND branch_id = ?', [section.branchId]);
     if (!moved) return jsonError(res, 404, 'התחנה לא נמצאה');
-    res.json({ sections: getChecklist(db) });
+    res.json({ sections: getChecklist(db, section.branchId) });
   });
 
   app.post('/api/sections/:id/tasks', requireManager, (req, res) => {
@@ -253,7 +276,8 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
     const task = db.prepare('SELECT id, section_id AS sectionId FROM tasks WHERE id = ?').get(id);
     if (!task) return jsonError(res, 404, 'המשימה לא נמצאה');
     moveRow(db, 'tasks', id, direction, 'AND section_id = ?', [task.sectionId]);
-    res.json({ sections: getChecklist(db) });
+    const section = db.prepare('SELECT branch_id AS branchId FROM sections WHERE id = ?').get(task.sectionId);
+    res.json({ sections: getChecklist(db, section?.branchId || DEFAULT_BRANCH_ID) });
   });
 
   app.post('/api/photos', (req, res) => {
@@ -296,11 +320,14 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
     const shiftManager = cleanText(req.body?.shiftManager, 120);
     const notes = String(req.body?.notes ?? '').trim().slice(0, 4000);
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const branchId = requestedBranchId(req.body?.branchId);
+    if (!branchId) return jsonError(res, 400, 'סניף לא תקין');
+    const branchName = branchNameFor(branchId);
 
     if (!employeeNames) return jsonError(res, 400, 'יש למלא שמות עובדים');
     if (!shiftManager) return jsonError(res, 400, 'יש למלא שם אחמ״ש');
 
-    const checklist = getChecklist(db);
+    const checklist = getChecklist(db, branchId);
     const tasks = checklist.flatMap((section) =>
       section.tasks.map((task) => ({ ...task, sectionTitle: section.title, sectionId: section.id })),
     );
@@ -364,6 +391,8 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
       notes,
       submittedAt,
       dateIsrael,
+      branchId,
+      branchName,
       sections: snapshotSections,
     };
 
@@ -372,10 +401,19 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
     try {
       const result = db
         .prepare(
-          `INSERT INTO reports (submitted_at, date_israel, employee_names, shift_manager, notes, snapshot_json)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO reports (submitted_at, date_israel, employee_names, shift_manager, notes, snapshot_json, branch_id, branch_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(submittedAt, dateIsrael, employeeNames, shiftManager, notes, JSON.stringify(snapshot));
+        .run(
+          submittedAt,
+          dateIsrael,
+          employeeNames,
+          shiftManager,
+          notes,
+          JSON.stringify(snapshot),
+          branchId,
+          branchName,
+        );
       reportId = Number(result.lastInsertRowid);
       const insertPhoto = db.prepare(
         `INSERT INTO report_photos (report_id, photo_id, filename, section_title, task_title, task_id, required)
@@ -409,7 +447,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
         sum + section.tasks.reduce((taskSum, task) => taskSum + (task.photos?.length || 0), 0),
       0,
     );
-    res.status(201).json({ id: reportId, submittedAt, dateIsrael });
+    res.status(201).json({ id: reportId, submittedAt, dateIsrael, branchId, branchName });
     notifyClosingReportSubmitted({
       reportId,
       dateIsrael,
@@ -419,21 +457,31 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
       notes,
       totalTasks: tasks.length,
       photoCount,
+      branchId,
+      branch: branchName,
     });
   });
 
   app.get('/api/reports', requireManager, (req, res) => {
     const date = cleanText(req.query.date, 20);
     const q = cleanText(req.query.q, 80).toLowerCase();
+    const branchFilter = req.query.branch === undefined || String(req.query.branch).trim() === ''
+      ? ''
+      : requestedBranchId(req.query.branch, { required: true });
+    if (req.query.branch !== undefined && String(req.query.branch).trim() !== '' && !branchFilter) {
+      return jsonError(res, 400, 'סניף לא תקין');
+    }
     let rows = db
       .prepare(
         `SELECT id, submitted_at AS submittedAt, date_israel AS dateIsrael,
-                employee_names AS employeeNames, shift_manager AS shiftManager, notes, snapshot_json AS snapshotJson
+                employee_names AS employeeNames, shift_manager AS shiftManager, notes, snapshot_json AS snapshotJson,
+                branch_id AS branchId, branch_name AS branchName
          FROM reports ORDER BY submitted_at DESC, id DESC`,
       )
       .all();
 
     if (date) rows = rows.filter((row) => row.dateIsrael === date);
+    if (branchFilter) rows = rows.filter((row) => row.branchId === branchFilter);
     if (q) {
       rows = rows.filter(
         (row) =>
@@ -450,7 +498,8 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
     const row = db
       .prepare(
         `SELECT id, submitted_at AS submittedAt, date_israel AS dateIsrael,
-                employee_names AS employeeNames, shift_manager AS shiftManager, notes, snapshot_json AS snapshotJson
+                employee_names AS employeeNames, shift_manager AS shiftManager, notes, snapshot_json AS snapshotJson,
+                branch_id AS branchId, branch_name AS branchName
          FROM reports WHERE id = ?`,
       )
       .get(Number(req.params.id));
@@ -462,18 +511,24 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
 
   if (fs.existsSync(CLIENT_DIST)) {
     app.use(express.static(CLIENT_DIST));
+    const spaIndex = path.join(CLIENT_DIST, 'index.html');
+    const sendSpa = (_req, res) => {
+      res.sendFile(spaIndex);
+    };
+    app.get(['/', '/piano', '/haari', '/manage', '/manage/{*path}', '/success/:id'], sendSpa);
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) return next();
-      res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+      res.sendFile(spaIndex);
     });
   } else {
-    app.get('/', (_req, res) => {
+    const notBuilt = (_req, res) => {
       res
         .status(503)
         .type('html')
         .send('<p dir="rtl">האפליקציה עדיין לא נבנתה. הריצו npm run build ואז npm start.</p>');
-    });
+    };
+    app.get(['/', '/piano', '/haari', '/manage', '/manage/{*path}'], notBuilt);
   }
 
   app.use((error, _req, res, _next) => {
@@ -497,6 +552,8 @@ function summarizeReport(row) {
     employeeNames: row.employeeNames,
     shiftManager: row.shiftManager,
     notes: row.notes,
+    branchId: row.branchId || DEFAULT_BRANCH_ID,
+    branchName: row.branchName || branchNameFor(row.branchId || DEFAULT_BRANCH_ID),
     taskCount: tasks.length,
     checkedCount: tasks.filter((task) => task.checked).length,
     photoCount: photos.length,
@@ -513,6 +570,8 @@ function hydrateReport(row) {
     employeeNames: row.employeeNames,
     shiftManager: row.shiftManager,
     notes: row.notes,
+    branchId: row.branchId || snapshot.branchId || DEFAULT_BRANCH_ID,
+    branchName: row.branchName || snapshot.branchName || branchNameFor(row.branchId || DEFAULT_BRANCH_ID),
     sections: snapshot.sections,
   };
 }
@@ -531,7 +590,7 @@ if (isDirectRun) {
   const dataDir = process.env.DATA_DIR?.trim() || DEFAULT_DATA_DIR;
   const app = createApp({ dataDir });
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Golda Piano closing checklist listening on 0.0.0.0:${port}`);
+    console.log(`Golda closing checklist listening on 0.0.0.0:${port}`);
     console.log(`Persistent data directory: ${dataDir}`);
   });
 }
