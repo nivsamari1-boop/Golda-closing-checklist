@@ -60,6 +60,12 @@ export function openDatabase(dataDir) {
       task_id INTEGER,
       required INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS manager_sessions (
+      id_hash TEXT PRIMARY KEY,
+      pin_fingerprint TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
   `);
 
   seedIfNeeded(db);

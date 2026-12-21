@@ -9,6 +9,24 @@ async function parseResponse(response) {
   return data;
 }
 
+export async function fetchManagerSession() {
+  return parseResponse(await fetch('/api/manager/session'));
+}
+
+export async function loginManager(pin) {
+  return parseResponse(
+    await fetch('/api/manager/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    }),
+  );
+}
+
+export async function logoutManager() {
+  return parseResponse(await fetch('/api/manager/logout', { method: 'POST' }));
+}
+
 export async function fetchChecklist() {
   return parseResponse(await fetch('/api/checklist'));
 }

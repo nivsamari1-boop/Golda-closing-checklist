@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { SESSION_COOKIE } from './auth.js';
 import { createApp } from './index.js';
 import { countSeedPhotos, countSeedTasks, SEED_SECTIONS } from './seed.js';
 
@@ -10,14 +11,16 @@ const TINY_JPEG = Buffer.from(
   '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/aAAgBAQABPxA=',
   'base64',
 );
+const TEST_PIN = '2468';
 
 let server;
 let baseUrl;
 let dataDir;
+let managerCookie = '';
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golda-test-'));
-  const app = createApp({ dataDir });
+  const app = createApp({ dataDir, managerPin: TEST_PIN });
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', resolve);
   });
@@ -30,10 +33,45 @@ after(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-async function json(pathname, options) {
-  const response = await fetch(`${baseUrl}${pathname}`, options);
+function cookieHeaderFrom(response) {
+  const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+  return cookies.map((cookie) => cookie.split(';')[0]).join('; ');
+}
+
+async function json(pathname, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (options.cookie) headers.Cookie = options.cookie;
+  const response = await fetch(`${baseUrl}${pathname}`, { ...options, headers });
   const body = await response.json();
   return { response, body };
+}
+
+async function login(pin = TEST_PIN, url = baseUrl) {
+  const response = await fetch(`${url}/api/manager/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  });
+  const body = await response.json();
+  if (!response.ok) {
+    throw new Error(`login failed: ${response.status} ${body.error || ''}`);
+  }
+  return { response, body, cookie: cookieHeaderFrom(response) };
+}
+
+async function withTempApp(options, run) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golda-auth-'));
+  const app = createApp({ dataDir: tempDir, ...options });
+  const instance = await new Promise((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const { port } = instance.address();
+  try {
+    await run(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise((resolve, reject) => instance.close((error) => (error ? reject(error) : resolve())));
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 test('seeds the exact Golda closing checklist', async () => {
@@ -51,6 +89,141 @@ test('seeds the exact Golda closing checklist', async () => {
   assert.equal(body.sections[0].title, 'סגירת מטבח');
   assert.equal(body.sections[0].tasks[0].requiresPhoto, true);
   assert.equal(body.sections[8].title, 'אחמ״ש מוודא');
+});
+
+test('unauthenticated manager endpoints return 401', async () => {
+  const checklist = (await json('/api/checklist')).body;
+  const sectionId = checklist.sections[0].id;
+  const taskId = checklist.sections[0].tasks[0].id;
+
+  const endpoints = [
+    ['/api/reports', { method: 'GET' }],
+    ['/api/reports/1', { method: 'GET' }],
+    ['/api/sections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'תחנה' }) }],
+    [`/api/sections/${sectionId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'תחנה' }) }],
+    [`/api/sections/${sectionId}`, { method: 'DELETE' }],
+    [`/api/sections/${sectionId}/move`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ direction: 'down' }) }],
+    [`/api/sections/${sectionId}/tasks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'משימה' }) }],
+    [`/api/tasks/${taskId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'משימה' }) }],
+    [`/api/tasks/${taskId}`, { method: 'DELETE' }],
+    [`/api/tasks/${taskId}/move`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ direction: 'down' }) }],
+  ];
+
+  for (const [pathname, options] of endpoints) {
+    const { response, body } = await json(pathname, options);
+    assert.equal(response.status, 401, pathname);
+    assert.equal(body.error, 'נדרשת כניסת מנהל');
+  }
+});
+
+test('manager login sets a session cookie and logout clears it', async () => {
+  const sessionBefore = await json('/api/manager/session');
+  assert.equal(sessionBefore.body.authenticated, false);
+  assert.equal(sessionBefore.body.pinConfigured, true);
+
+  const wrongResponse = await fetch(`${baseUrl}/api/manager/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '0000' }),
+  });
+  const wrongBody = await wrongResponse.json();
+  assert.equal(wrongResponse.status, 401);
+  assert.equal(wrongBody.error, 'הקוד שגוי. נסו שוב.');
+
+  const signedIn = await login();
+  assert.equal(signedIn.response.status, 200);
+  assert.equal(signedIn.body.authenticated, true);
+  assert.match(signedIn.cookie, new RegExp(`^${SESSION_COOKIE}=[^;]+`));
+  const setCookie = signedIn.response.headers.getSetCookie()[0];
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /SameSite=Lax/i);
+  assert.match(setCookie, /Max-Age=2592000/);
+  assert.doesNotMatch(setCookie, /(?:^|;\s*)Secure(?:;|$)/i);
+
+  managerCookie = signedIn.cookie;
+  const sessionAfter = await json('/api/manager/session', { cookie: managerCookie });
+  assert.equal(sessionAfter.body.authenticated, true);
+
+  const reports = await json('/api/reports', { cookie: managerCookie });
+  assert.equal(reports.response.status, 200);
+
+  const logout = await fetch(`${baseUrl}/api/manager/logout`, {
+    method: 'POST',
+    headers: { Cookie: managerCookie },
+  });
+  assert.equal(logout.status, 200);
+  const cleared = logout.headers.getSetCookie()[0];
+  assert.match(cleared, new RegExp(`^${SESSION_COOKIE}=`));
+  assert.match(cleared, /(?:Max-Age=0|Expires=Thu, 01 Jan 1970)/);
+
+  const afterLogout = await json('/api/reports', { cookie: managerCookie });
+  assert.equal(afterLogout.response.status, 401);
+
+  const sessionLoggedOut = await json('/api/manager/session', { cookie: managerCookie });
+  assert.equal(sessionLoggedOut.body.authenticated, false);
+  managerCookie = '';
+});
+
+test('login cookie is Secure behind an HTTPS proxy', async () => {
+  await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+    const response = await fetch(`${url}/api/manager/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+      },
+      body: JSON.stringify({ pin: TEST_PIN }),
+    });
+    assert.equal(response.status, 200);
+    const setCookie = response.headers.getSetCookie()[0];
+    assert.match(setCookie, /(?:^|;\s*)Secure(?:;|$)/i);
+  });
+});
+
+test('blocks manager login when MANAGER_PIN is unset', async () => {
+  await withTempApp({ managerPin: '   ' }, async (url) => {
+    const session = await fetch(`${url}/api/manager/session`);
+    const sessionBody = await session.json();
+    assert.equal(sessionBody.pinConfigured, false);
+    assert.equal(sessionBody.authenticated, false);
+
+    const loginResponse = await fetch(`${url}/api/manager/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: '2468' }),
+    });
+    const loginBody = await loginResponse.json();
+    assert.equal(loginResponse.status, 503);
+    assert.equal(loginBody.error, 'קוד מנהל לא הוגדר עדיין בשרת');
+
+    const reports = await fetch(`${url}/api/reports`);
+    assert.equal(reports.status, 401);
+
+    const checklist = await fetch(`${url}/api/checklist`);
+    assert.equal(checklist.status, 200);
+  });
+});
+
+test('rate limits repeated failed manager logins', async () => {
+  await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const response = await fetch(`${url}/api/manager/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '0000' }),
+      });
+      assert.equal(response.status, 401);
+    }
+
+    const blocked = await fetch(`${url}/api/manager/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: TEST_PIN }),
+    });
+    const body = await blocked.json();
+    assert.equal(blocked.status, 429);
+    assert.equal(body.error, 'יותר מדי ניסיונות. נסו שוב בעוד כמה דקות.');
+  });
 });
 
 test('blocks incomplete submissions and accepts a full closing report', async () => {
@@ -96,11 +269,15 @@ test('blocks incomplete submissions and accepts a full closing report', async ()
   });
   assert.equal(submitted.response.status, 201);
 
-  const list = await json('/api/reports?q=ניב');
+  if (!managerCookie) {
+    managerCookie = (await login()).cookie;
+  }
+
+  const list = await json('/api/reports?q=ניב', { cookie: managerCookie });
   assert.equal(list.body.reports.length, 1);
   assert.equal(list.body.reports[0].employeeNames, 'נועה ויואב');
 
-  const detail = await json(`/api/reports/${submitted.body.id}`);
+  const detail = await json(`/api/reports/${submitted.body.id}`, { cookie: managerCookie });
   assert.equal(detail.response.status, 200);
   assert.equal(detail.body.notes, 'חסר חלב שיבולת שועל');
   const photos = detail.body.sections.flatMap((section) => section.tasks.flatMap((task) => task.photos));
@@ -111,6 +288,10 @@ test('blocks incomplete submissions and accepts a full closing report', async ()
 });
 
 test('checklist edits apply to new closings without changing historical reports', async () => {
+  if (!managerCookie) {
+    managerCookie = (await login()).cookie;
+  }
+
   const checklist = (await json('/api/checklist')).body;
   const firstTask = checklist.sections[0].tasks[0];
   const originalTitle = firstTask.title;
@@ -118,6 +299,7 @@ test('checklist edits apply to new closings without changing historical reports'
   const patched = await json(`/api/tasks/${firstTask.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
+    cookie: managerCookie,
     body: JSON.stringify({ title: 'משימה מעודכנת לבדיקה', requiresPhoto: false }),
   });
   assert.equal(patched.response.status, 200);
@@ -126,19 +308,21 @@ test('checklist edits apply to new closings without changing historical reports'
   const updated = (await json('/api/checklist')).body;
   assert.equal(updated.sections[0].tasks[0].title, 'משימה מעודכנת לבדיקה');
 
-  const reports = (await json('/api/reports')).body.reports;
-  const detail = (await json(`/api/reports/${reports[0].id}`)).body;
+  const reports = (await json('/api/reports', { cookie: managerCookie })).body.reports;
+  const detail = (await json(`/api/reports/${reports[0].id}`, { cookie: managerCookie })).body;
   assert.equal(detail.sections[0].tasks[0].title, originalTitle);
   assert.equal(detail.sections[0].tasks[0].requiresPhoto, true);
 });
 
 test('persists data after reopening the same database directory', async () => {
-  const app = createApp({ dataDir });
+  const app = createApp({ dataDir, managerPin: TEST_PIN });
   const reopen = await new Promise((resolve) => {
     const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
   });
   const { port } = reopen.address();
-  const response = await fetch(`http://127.0.0.1:${port}/api/reports`);
+  const url = `http://127.0.0.1:${port}`;
+  const signedIn = await login(TEST_PIN, url);
+  const response = await fetch(`${url}/api/reports`, { headers: { Cookie: signedIn.cookie } });
   const body = await response.json();
   assert.equal(body.reports.length, 1);
   await new Promise((resolve, reject) => reopen.close((error) => (error ? reject(error) : resolve())));

@@ -4,6 +4,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
+import {
+  clearSessionCookie,
+  clientKey,
+  createLoginRateLimiter,
+  createSessionId,
+  fingerprintsEqual,
+  hashSessionId,
+  parseCookies,
+  pinFingerprint,
+  pinsEqual,
+  readManagerPin,
+  SESSION_COOKIE,
+  SESSION_TTL_MS,
+  setSessionCookie,
+} from './auth.js';
 import { getChecklist, moveRow, nextSortOrder, openDatabase } from './db.js';
 import { israelDateString } from './time.js';
 
@@ -29,13 +44,51 @@ function photoPublicUrl(filename) {
   return `/uploads/${filename}`;
 }
 
-export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
+export function createApp({ dataDir = DEFAULT_DATA_DIR, managerPin } = {}) {
   const db = openDatabase(dataDir);
   const photosDir = path.join(dataDir, 'photos');
   const app = express();
+  const loginLimiter = createLoginRateLimiter();
 
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
+
+  function currentManagerPin() {
+    return readManagerPin(managerPin !== undefined ? managerPin : process.env.MANAGER_PIN);
+  }
+
+  function readSessionId(req) {
+    return parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
+  }
+
+  function isManagerAuthenticated(req) {
+    const pin = currentManagerPin();
+    if (!pin) return false;
+    const sessionId = readSessionId(req);
+    if (!/^[0-9a-f]{64}$/.test(sessionId)) return false;
+
+    const now = Date.now();
+    db.prepare('DELETE FROM manager_sessions WHERE expires_at <= ?').run(now);
+    const row = db
+      .prepare('SELECT pin_fingerprint AS pinFingerprint, expires_at AS expiresAt FROM manager_sessions WHERE id_hash = ?')
+      .get(hashSessionId(sessionId));
+    if (!row || row.expiresAt <= now) return false;
+    return fingerprintsEqual(row.pinFingerprint, pinFingerprint(pin));
+  }
+
+  function destroySession(req) {
+    const sessionId = readSessionId(req);
+    if (!sessionId) return;
+    db.prepare('DELETE FROM manager_sessions WHERE id_hash = ?').run(hashSessionId(sessionId));
+  }
+
+  function requireManager(req, res, next) {
+    if (!isManagerAuthenticated(req)) {
+      return jsonError(res, 401, 'נדרשת כניסת מנהל');
+    }
+    next();
+  }
 
   const upload = multer({
     storage: multer.diskStorage({
@@ -59,11 +112,54 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     res.json({ ok: true, dateIsrael: israelDateString() });
   });
 
+  app.get('/api/manager/session', (req, res) => {
+    const pinConfigured = Boolean(currentManagerPin());
+    res.json({
+      authenticated: pinConfigured && isManagerAuthenticated(req),
+      pinConfigured,
+    });
+  });
+
+  app.post('/api/manager/login', (req, res) => {
+    const pin = currentManagerPin();
+    if (!pin) {
+      return jsonError(res, 503, 'קוד מנהל לא הוגדר עדיין בשרת', { pinConfigured: false });
+    }
+
+    const key = clientKey(req);
+    const limit = loginLimiter.status(key);
+    if (limit.blocked) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return jsonError(res, 429, 'יותר מדי ניסיונות. נסו שוב בעוד כמה דקות.');
+    }
+
+    const submitted = String(req.body?.pin ?? '').trim();
+    if (!submitted || !pinsEqual(submitted, pin)) {
+      loginLimiter.fail(key);
+      return jsonError(res, 401, 'הקוד שגוי. נסו שוב.');
+    }
+
+    loginLimiter.succeed(key);
+    destroySession(req);
+    const sessionId = createSessionId();
+    db.prepare(
+      'INSERT INTO manager_sessions (id_hash, pin_fingerprint, expires_at) VALUES (?, ?, ?)',
+    ).run(hashSessionId(sessionId), pinFingerprint(pin), Date.now() + SESSION_TTL_MS);
+    setSessionCookie(req, res, sessionId);
+    res.json({ ok: true, authenticated: true });
+  });
+
+  app.post('/api/manager/logout', (req, res) => {
+    destroySession(req);
+    clearSessionCookie(req, res);
+    res.json({ ok: true, authenticated: false });
+  });
+
   app.get('/api/checklist', (_req, res) => {
     res.json({ sections: getChecklist(db), dateIsrael: israelDateString() });
   });
 
-  app.post('/api/sections', (req, res) => {
+  app.post('/api/sections', requireManager, (req, res) => {
     const title = cleanText(req.body?.title, 120);
     if (!title) return jsonError(res, 400, 'יש להזין שם לתחנה');
     const sortOrder = nextSortOrder(db, 'sections');
@@ -76,7 +172,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     });
   });
 
-  app.patch('/api/sections/:id', (req, res) => {
+  app.patch('/api/sections/:id', requireManager, (req, res) => {
     const id = Number(req.params.id);
     const section = db.prepare('SELECT id FROM sections WHERE id = ?').get(id);
     if (!section) return jsonError(res, 404, 'התחנה לא נמצאה');
@@ -86,7 +182,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     res.json({ ok: true });
   });
 
-  app.delete('/api/sections/:id', (req, res) => {
+  app.delete('/api/sections/:id', requireManager, (req, res) => {
     const id = Number(req.params.id);
     const section = db.prepare('SELECT id FROM sections WHERE id = ?').get(id);
     if (!section) return jsonError(res, 404, 'התחנה לא נמצאה');
@@ -95,7 +191,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     res.json({ ok: true });
   });
 
-  app.post('/api/sections/:id/move', (req, res) => {
+  app.post('/api/sections/:id/move', requireManager, (req, res) => {
     const id = Number(req.params.id);
     const direction = req.body?.direction === 'up' ? 'up' : req.body?.direction === 'down' ? 'down' : null;
     if (!direction) return jsonError(res, 400, 'כיוון לא תקין');
@@ -104,7 +200,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     res.json({ sections: getChecklist(db) });
   });
 
-  app.post('/api/sections/:id/tasks', (req, res) => {
+  app.post('/api/sections/:id/tasks', requireManager, (req, res) => {
     const sectionId = Number(req.params.id);
     const section = db.prepare('SELECT id FROM sections WHERE id = ?').get(sectionId);
     if (!section) return jsonError(res, 404, 'התחנה לא נמצאה');
@@ -124,7 +220,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     });
   });
 
-  app.patch('/api/tasks/:id', (req, res) => {
+  app.patch('/api/tasks/:id', requireManager, (req, res) => {
     const id = Number(req.params.id);
     const task = db.prepare('SELECT id, title, requires_photo AS requiresPhoto FROM tasks WHERE id = ?').get(id);
     if (!task) return jsonError(res, 404, 'המשימה לא נמצאה');
@@ -142,14 +238,14 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     });
   });
 
-  app.delete('/api/tasks/:id', (req, res) => {
+  app.delete('/api/tasks/:id', requireManager, (req, res) => {
     const id = Number(req.params.id);
     const result = db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
     if (!result.changes) return jsonError(res, 404, 'המשימה לא נמצאה');
     res.json({ ok: true });
   });
 
-  app.post('/api/tasks/:id/move', (req, res) => {
+  app.post('/api/tasks/:id/move', requireManager, (req, res) => {
     const id = Number(req.params.id);
     const direction = req.body?.direction === 'up' ? 'up' : req.body?.direction === 'down' ? 'down' : null;
     if (!direction) return jsonError(res, 400, 'כיוון לא תקין');
@@ -308,7 +404,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     }
   });
 
-  app.get('/api/reports', (req, res) => {
+  app.get('/api/reports', requireManager, (req, res) => {
     const date = cleanText(req.query.date, 20);
     const q = cleanText(req.query.q, 80).toLowerCase();
     let rows = db
@@ -332,7 +428,7 @@ export function createApp({ dataDir = DEFAULT_DATA_DIR } = {}) {
     });
   });
 
-  app.get('/api/reports/:id', (req, res) => {
+  app.get('/api/reports/:id', requireManager, (req, res) => {
     const row = db
       .prepare(
         `SELECT id, submitted_at AS submittedAt, date_israel AS dateIsrael,

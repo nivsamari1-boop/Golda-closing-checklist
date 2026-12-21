@@ -468,6 +468,30 @@ textarea {
   padding-top: 18px;
 }
 
+.manager-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.login-shell {
+  min-height: 100vh;
+}
+
+.login-card label {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.login-card input {
+  letter-spacing: 0.28em;
+  text-align: center;
+  font-size: 1.35rem;
+}
+
 .manager-tabs {
   display: flex;
   gap: 8px;
