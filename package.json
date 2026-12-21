@@ -1,0 +1,20 @@
+{
+  "name": "golda-piano-closing-checklist",
+  "version": "1.0.0",
+  "private": true,
+  "description": "צ׳ק ליסט סגירה – גולדה פיאנו נתניה",
+  "type": "module",
+  "scripts": {
+    "dev": "node --experimental-sqlite --disable-warning=ExperimentalWarning server/index.js",
+    "build": "npm install --prefix client && npm run build --prefix client",
+    "start": "node --experimental-sqlite --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --experimental-sqlite --disable-warning=ExperimentalWarning --test server/app.test.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "multer": "^2.5.0"
+  }
+}
