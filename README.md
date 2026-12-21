@@ -12,11 +12,15 @@ npm start
 
 האפליקציה רצה בכתובת `http://localhost:3000`.
 
-- `/` — צ׳קליסט סגירה לעובדים
-- `/manage` — ניהול ודוחות
+- `/` — צ׳קליסט סגירה לעובדים (פתוח, בלי קוד)
+- `/manage` — ניהול ודוחות (דורש קוד מנהל)
 - `/api/health` — בדיקת תקינות
 
-אין מסך התחברות. הנתונים נשמרים בתיקייה `data/` (מסד SQLite ותמונות), אלא אם הוגדר `DATA_DIR`.
+הגדירו את קוד המנהל במשתנה הסביבה `MANAGER_PIN`. בלי הקוד הזה ממשק הניהול נחסם. הנתונים נשמרים בתיקייה `data/` (מסד SQLite ותמונות), אלא אם הוגדר `DATA_DIR`.
+
+```bash
+MANAGER_PIN=your-pin npm start
+```
 
 ## Render
 
@@ -25,6 +29,7 @@ Web Service עם Node:
 - Build Command: `npm install && npm run build`
 - Start Command: `npm start`
 - Health Check Path: `/api/health`
+- Environment: הגדירו `MANAGER_PIN` לקוד המנהל. אל תכניסו את הקוד לקוד המקור.
 
 השרת מאזין ל־`0.0.0.0` ול־`PORT` שמגיע מ־Render. כדי שהדוחות והתמונות יישמרו אחרי ריסטארט, חברו דיסק קבוע והגדירו `DATA_DIR` לנתיב של הדיסק, למשל `/var/data`.
 

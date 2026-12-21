@@ -8,3 +8,5 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 24.24.0
+      - key: MANAGER_PIN
+        sync: false
