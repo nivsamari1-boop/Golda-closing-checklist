@@ -414,9 +414,10 @@ const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 
 if (isDirectRun) {
   const port = Number(process.env.PORT) || 3000;
-  const dataDir = process.env.DATA_DIR || DEFAULT_DATA_DIR;
+  const dataDir = process.env.DATA_DIR?.trim() || DEFAULT_DATA_DIR;
   const app = createApp({ dataDir });
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Golda Piano closing checklist running on http://127.0.0.1:${port}`);
+    console.log(`Golda Piano closing checklist listening on 0.0.0.0:${port}`);
+    console.log(`Persistent data directory: ${dataDir}`);
   });
 }
