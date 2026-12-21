@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import BranchSwitcher from '../components/BranchSwitcher.jsx';
 import Lightbox from '../components/Lightbox.jsx';
 import { deletePhoto, fetchChecklist, submitReport, uploadPhoto } from '../lib/api.js';
+import { DEFAULT_BRANCH_ID, branchChecklistPath, getBranch } from '../lib/branches.js';
 import { compressImage } from '../lib/compress.js';
 import { clearDraft, loadDraft, pruneDraftToChecklist, saveDraft } from '../lib/draft.js';
 import { formatIsraelLongDate, israelDateString } from '../lib/time.js';
 
-export default function ChecklistPage() {
+export default function ChecklistPage({ branchId: routeBranchId, lockedBranch = false }) {
   const navigate = useNavigate();
+  const [branchId, setBranchId] = useState(routeBranchId || DEFAULT_BRANCH_ID);
+  const branch = getBranch(branchId) || getBranch(DEFAULT_BRANCH_ID);
   const [sections, setSections] = useState([]);
-  const [draft, setDraft] = useState(() => loadDraft(israelDateString()));
+  const [draft, setDraft] = useState(() => loadDraft(israelDateString(), routeBranchId || DEFAULT_BRANCH_ID));
   const [openSections, setOpenSections] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -21,20 +25,33 @@ export default function ChecklistPage() {
   const sectionRefs = useRef({});
 
   useEffect(() => {
+    setBranchId(routeBranchId || DEFAULT_BRANCH_ID);
+  }, [routeBranchId]);
+
+  useEffect(() => {
+    document.title = `צ׳ק ליסט סגירה – ${branch.name}`;
+  }, [branch.name]);
+
+  useEffect(() => {
     let cancelled = false;
-    fetchChecklist()
+    setLoading(true);
+    setError('');
+    setMissing(null);
+    fetchChecklist(branchId)
       .then((data) => {
         if (cancelled) return;
         const dateIsrael = data.dateIsrael || israelDateString();
-        const nextDraft = pruneDraftToChecklist(loadDraft(dateIsrael), data.sections);
+        const nextDraft = pruneDraftToChecklist(loadDraft(dateIsrael, branchId), data.sections);
         setSections(data.sections);
         setDraft(nextDraft);
-        saveDraft(nextDraft);
+        saveDraft(nextDraft, branchId);
         const firstIncomplete = data.sections.find((section) => !isSectionComplete(section, nextDraft));
         if (firstIncomplete) {
           setOpenSections({ [firstIncomplete.id]: true });
         } else if (data.sections[0]) {
           setOpenSections({ [data.sections[0].id]: true });
+        } else {
+          setOpenSections({});
         }
       })
       .catch((err) => {
@@ -46,7 +63,7 @@ export default function ChecklistPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [branchId]);
 
   const allTasks = useMemo(() => sections.flatMap((section) => section.tasks), [sections]);
   const checkedCount = allTasks.filter((task) => draft.checked[String(task.id)]).length;
@@ -58,9 +75,14 @@ export default function ChecklistPage() {
   function updateDraft(updater) {
     setDraft((current) => {
       const next = typeof updater === 'function' ? updater(current) : updater;
-      saveDraft(next);
+      saveDraft(next, branchId);
       return next;
     });
+  }
+
+  function switchBranch(nextBranchId) {
+    if (!nextBranchId || nextBranchId === branchId) return;
+    navigate(branchChecklistPath(nextBranchId));
   }
 
   function toggleTask(taskId) {
@@ -172,14 +194,17 @@ export default function ChecklistPage() {
         employeeNames: draft.employeeNames,
         shiftManager: draft.shiftManager,
         notes: draft.notes,
+        branchId,
         items: allTasks.map((task) => ({
           taskId: task.id,
           checked: Boolean(draft.checked[String(task.id)]),
           photoIds: (draft.photos[String(task.id)] || []).map((photo) => photo.id),
         })),
       });
-      clearDraft();
-      navigate(`/success/${result.id}`, { state: { submittedAt: result.submittedAt } });
+      clearDraft(branchId);
+      navigate(`/success/${result.id}`, {
+        state: { submittedAt: result.submittedAt, branchId, branchName: branch.name },
+      });
     } catch (err) {
       if (err.payload?.missingTasks || err.payload?.missingPhotos) {
         setMissing({
@@ -209,13 +234,15 @@ export default function ChecklistPage() {
       <header className="sticky-progress">
         <div className="brand-row">
           <div>
-            <p className="eyebrow">גולדה פיאנו · נתניה</p>
+            <p className="eyebrow">{branch.eyebrow}</p>
             <h1>צ׳ק ליסט סגירה</h1>
+            {lockedBranch ? <p className="branch-header">{branch.name}</p> : null}
           </div>
           <Link className="text-link" to="/manage">
             ניהול ודוחות
           </Link>
         </div>
+        <BranchSwitcher branchId={branchId} onChange={switchBranch} />
         <div className="progress-pills">
           <div className="pill">
             <strong dir="ltr">

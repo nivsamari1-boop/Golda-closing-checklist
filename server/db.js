@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SEED_SECTIONS } from './seed.js';
+import { BRANCHES, DEFAULT_BRANCH_ID } from '../shared/branches.js';
+import { SEED_SECTIONS_BY_BRANCH } from './seed.js';
 
 export function openDatabase(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
@@ -21,7 +22,8 @@ export function openDatabase(dataDir) {
     CREATE TABLE IF NOT EXISTS sections (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
-      sort_order INTEGER NOT NULL
+      sort_order INTEGER NOT NULL,
+      branch_id TEXT NOT NULL DEFAULT 'piano'
     );
 
     CREATE TABLE IF NOT EXISTS tasks (
@@ -47,7 +49,9 @@ export function openDatabase(dataDir) {
       employee_names TEXT NOT NULL,
       shift_manager TEXT NOT NULL,
       notes TEXT NOT NULL DEFAULT '',
-      snapshot_json TEXT NOT NULL
+      snapshot_json TEXT NOT NULL,
+      branch_id TEXT NOT NULL DEFAULT 'piano',
+      branch_name TEXT NOT NULL DEFAULT 'גולדה פיאנו נתניה'
     );
 
     CREATE TABLE IF NOT EXISTS report_photos (
@@ -68,38 +72,70 @@ export function openDatabase(dataDir) {
     );
   `);
 
+  migrateSchema(db);
   seedIfNeeded(db);
   return db;
 }
 
-function seedIfNeeded(db) {
-  const seeded = db.prepare('SELECT value FROM meta WHERE key = ?').get('seeded');
-  if (seeded?.value === '1') return;
+function tableColumns(db, table) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name);
+}
 
-  const sectionCount = db.prepare('SELECT COUNT(*) AS count FROM sections').get().count;
-  if (sectionCount > 0) {
-    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('seeded', '1');
-    return;
+function ensureColumn(db, table, column, definition) {
+  if (!tableColumns(db, table).includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
 
+function migrateSchema(db) {
+  ensureColumn(db, 'sections', 'branch_id', "TEXT NOT NULL DEFAULT 'piano'");
+  ensureColumn(db, 'reports', 'branch_id', "TEXT NOT NULL DEFAULT 'piano'");
+  ensureColumn(db, 'reports', 'branch_name', "TEXT NOT NULL DEFAULT 'גולדה פיאנו נתניה'");
+}
+
+function seedBranchChecklist(db, branchId) {
+  const sections = SEED_SECTIONS_BY_BRANCH[branchId];
+  if (!sections) return;
+
+  const insertSection = db.prepare(
+    'INSERT INTO sections (title, sort_order, branch_id) VALUES (?, ?, ?)',
+  );
+  const insertTask = db.prepare(
+    'INSERT INTO tasks (section_id, title, requires_photo, sort_order) VALUES (?, ?, ?, ?)',
+  );
+
+  sections.forEach((section, sectionIndex) => {
+    const result = insertSection.run(section.title, sectionIndex + 1, branchId);
+    const sectionId = Number(result.lastInsertRowid);
+    section.tasks.forEach((task, taskIndex) => {
+      insertTask.run(sectionId, task.title, task.requiresPhoto ? 1 : 0, taskIndex + 1);
+    });
+  });
+}
+
+function seedIfNeeded(db) {
   db.exec('BEGIN');
   try {
-    const insertSection = db.prepare(
-      'INSERT INTO sections (title, sort_order) VALUES (?, ?)',
-    );
-    const insertTask = db.prepare(
-      'INSERT INTO tasks (section_id, title, requires_photo, sort_order) VALUES (?, ?, ?, ?)',
-    );
+    const seeded = db.prepare('SELECT value FROM meta WHERE key = ?').get('seeded');
+    if (seeded?.value !== '1') {
+      const pianoCount = db
+        .prepare('SELECT COUNT(*) AS count FROM sections WHERE branch_id = ?')
+        .get(DEFAULT_BRANCH_ID).count;
+      if (pianoCount === 0) {
+        seedBranchChecklist(db, DEFAULT_BRANCH_ID);
+      }
+      db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('seeded', '1');
+    }
 
-    SEED_SECTIONS.forEach((section, sectionIndex) => {
-      const result = insertSection.run(section.title, sectionIndex + 1);
-      const sectionId = Number(result.lastInsertRowid);
-      section.tasks.forEach((task, taskIndex) => {
-        insertTask.run(sectionId, task.title, task.requiresPhoto ? 1 : 0, taskIndex + 1);
-      });
-    });
+    const haariSeeded = db.prepare('SELECT value FROM meta WHERE key = ?').get('seeded_haari');
+    if (haariSeeded?.value !== '1') {
+      const haariCount = db.prepare('SELECT COUNT(*) AS count FROM sections WHERE branch_id = ?').get('haari').count;
+      if (haariCount === 0) {
+        seedBranchChecklist(db, 'haari');
+      }
+      db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('seeded_haari', '1');
+    }
 
-    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run('seeded', '1');
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -107,10 +143,12 @@ function seedIfNeeded(db) {
   }
 }
 
-export function getChecklist(db) {
+export function getChecklist(db, branchId = DEFAULT_BRANCH_ID) {
   const sections = db
-    .prepare('SELECT id, title, sort_order AS sortOrder FROM sections ORDER BY sort_order, id')
-    .all();
+    .prepare(
+      'SELECT id, title, sort_order AS sortOrder, branch_id AS branchId FROM sections WHERE branch_id = ? ORDER BY sort_order, id',
+    )
+    .all(branchId);
   const tasks = db
     .prepare(
       `SELECT id, section_id AS sectionId, title, requires_photo AS requiresPhoto, sort_order AS sortOrder
@@ -122,6 +160,7 @@ export function getChecklist(db) {
     id: section.id,
     title: section.title,
     sortOrder: section.sortOrder,
+    branchId: section.branchId,
     tasks: tasks
       .filter((task) => task.sectionId === section.id)
       .map((task) => ({
@@ -174,4 +213,8 @@ export function moveRow(db, table, id, direction, scopeSql = '', scopeParams = [
     throw error;
   }
   return true;
+}
+
+export function branchNameFor(branchId) {
+  return BRANCHES[branchId]?.name || BRANCHES[DEFAULT_BRANCH_ID].name;
 }

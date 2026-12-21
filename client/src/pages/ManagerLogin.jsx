@@ -27,7 +27,7 @@ export default function ManagerLogin({ pinConfigured, onLoggedIn }) {
     <div className="app-shell manager-shell login-shell">
       <header className="manager-header">
         <div>
-          <p className="eyebrow">גולדה פיאנו · נתניה</p>
+          <p className="eyebrow">גולדה נתניה · פיאנו והארי</p>
           <h1>כניסת מנהל</h1>
         </div>
         <Link className="text-link" to="/">

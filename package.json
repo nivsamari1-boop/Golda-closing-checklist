@@ -2,7 +2,7 @@
   "name": "golda-piano-closing-checklist",
   "version": "1.0.0",
   "private": true,
-  "description": "צ׳ק ליסט סגירה – גולדה פיאנו נתניה",
+  "description": "צ׳ק ליסט סגירה – גולדה פיאנו נתניה וגולדה הארי נתניה",
   "type": "module",
   "scripts": {
     "dev": "node --disable-warning=ExperimentalWarning server/index.js",

@@ -59,7 +59,7 @@ export default function ManagerLayout() {
     <div className="app-shell manager-shell">
       <header className="manager-header">
         <div>
-          <p className="eyebrow">גולדה פיאנו · נתניה</p>
+          <p className="eyebrow">גולדה נתניה · פיאנו והארי</p>
           <h1>ניהול ודוחות</h1>
         </div>
         <div className="manager-header-actions">

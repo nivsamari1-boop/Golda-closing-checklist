@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { fetchReports } from '../lib/api.js';
+import { BRANCH_LIST } from '../lib/branches.js';
 import { formatIsraelDateTime } from '../lib/time.js';
 
 export default function ReportsPage() {
   const [date, setDate] = useState('');
   const [q, setQ] = useState('');
+  const [branch, setBranch] = useState('');
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -13,7 +15,7 @@ export default function ReportsPage() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchReports({ date, q })
+    fetchReports({ date, q, branch })
       .then((data) => {
         if (!cancelled) setReports(data.reports);
       })
@@ -26,10 +28,33 @@ export default function ReportsPage() {
     return () => {
       cancelled = true;
     };
-  }, [date, q]);
+  }, [date, q, branch]);
 
   return (
     <section className="manager-panel">
+      <div className="branch-filter" role="tablist" aria-label="סינון לפי סניף">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!branch}
+          className={`branch-switch ${!branch ? 'active' : ''}`}
+          onClick={() => setBranch('')}
+        >
+          כל הסניפים
+        </button>
+        {BRANCH_LIST.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={branch === item.id}
+            className={`branch-switch ${branch === item.id ? 'active' : ''}`}
+            onClick={() => setBranch(item.id)}
+          >
+            {item.shortName}
+          </button>
+        ))}
+      </div>
       <div className="filters card">
         <label>
           סינון לפי תאריך
@@ -59,6 +84,7 @@ export default function ReportsPage() {
               <p>
                 עובדים: {report.employeeNames} · אחמ״ש: {report.shiftManager}
               </p>
+              <span className="branch-badge">{report.branchName}</span>
             </div>
             <div className="report-meta">
               <span>

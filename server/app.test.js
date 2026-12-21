@@ -5,11 +5,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { SESSION_COOKIE } from './auth.js';
 import { createApp } from './index.js';
 import { BRANCH_NAME, MANAGE_URL } from './notify.js';
-import { countSeedPhotos, countSeedTasks, SEED_SECTIONS } from './seed.js';
+import { countSeedPhotos, countSeedTasks, HAARI_SEED_SECTIONS, SEED_SECTIONS } from './seed.js';
 import { formatIsraelDateTime } from './time.js';
+import { BRANCHES } from '../shared/branches.js';
 
 const TINY_JPEG = Buffer.from(
   '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/aAAgBAQABPxA=',
@@ -93,8 +95,11 @@ test('seeds the exact Golda closing checklist', async () => {
     89,
   );
   assert.equal(body.sections[0].title, 'סגירת מטבח');
+  assert.equal(body.sections[0].tasks[0].title, 'ניקיון עמדות נירוסטה במטבח (סקוץ׳ וסבון)');
   assert.equal(body.sections[0].tasks[0].requiresPhoto, true);
   assert.equal(body.sections[8].title, 'אחמ״ש מוודא');
+  assert.equal(body.branchId, 'piano');
+  assert.equal(body.branchName, BRANCHES.piano.name);
 });
 
 test('unauthenticated manager endpoints return 401', async () => {
@@ -282,10 +287,14 @@ test('blocks incomplete submissions and accepts a full closing report', async ()
   const list = await json('/api/reports?q=ניב', { cookie: managerCookie });
   assert.equal(list.body.reports.length, 1);
   assert.equal(list.body.reports[0].employeeNames, 'נועה ויואב');
+  assert.equal(list.body.reports[0].branchId, 'piano');
+  assert.equal(list.body.reports[0].branchName, BRANCHES.piano.name);
 
   const detail = await json(`/api/reports/${submitted.body.id}`, { cookie: managerCookie });
   assert.equal(detail.response.status, 200);
   assert.equal(detail.body.notes, 'חסר חלב שיבולת שועל');
+  assert.equal(detail.body.branchId, 'piano');
+  assert.equal(detail.body.branchName, BRANCHES.piano.name);
   const photos = detail.body.sections.flatMap((section) => section.tasks.flatMap((task) => task.photos));
   assert.equal(photos.length, 12);
 
@@ -384,7 +393,9 @@ async function waitFor(predicate, timeoutMs = 2000) {
 }
 
 async function submitFullClosingReport(url, overrides = {}) {
-  const checklistResponse = await fetch(`${url}/api/checklist`);
+  const branchId = overrides.branchId || '';
+  const checklistUrl = branchId ? `${url}/api/checklist?branch=${branchId}` : `${url}/api/checklist`;
+  const checklistResponse = await fetch(checklistUrl);
   const checklist = await checklistResponse.json();
   const tasks = checklist.sections.flatMap((section) => section.tasks);
   const photoIdsByTask = {};
@@ -399,22 +410,30 @@ async function submitFullClosingReport(url, overrides = {}) {
   }
 
   const started = Date.now();
+  const payload = {
+    employeeNames: overrides.employeeNames || 'נועה ויואב',
+    shiftManager: overrides.shiftManager || 'ניב',
+    notes: overrides.notes ?? 'חסר חלב שיבולת שועל',
+    items: tasks.map((task) => ({
+      taskId: task.id,
+      checked: true,
+      photoIds: photoIdsByTask[task.id] || [],
+    })),
+  };
+  if (overrides.branchId) payload.branchId = overrides.branchId;
   const response = await fetch(`${url}/api/reports`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      employeeNames: overrides.employeeNames || 'נועה ויואב',
-      shiftManager: overrides.shiftManager || 'ניב',
-      notes: overrides.notes ?? 'חסר חלב שיבולת שועל',
-      items: tasks.map((task) => ({
-        taskId: task.id,
-        checked: true,
-        photoIds: photoIdsByTask[task.id] || [],
-      })),
-    }),
+    body: JSON.stringify(payload),
   });
   const body = await response.json();
-  return { response, body, elapsedMs: Date.now() - started, taskCount: tasks.length, photoCount: 12 };
+  return {
+    response,
+    body,
+    elapsedMs: Date.now() - started,
+    taskCount: tasks.length,
+    photoCount: tasks.filter((task) => task.requiresPhoto).length,
+  };
 }
 
 function verifyGoldaSignature(header, rawBody, secret) {
@@ -460,6 +479,7 @@ test('sends a signed webhook after a closing report is submitted', async () => {
           const payload = JSON.parse(delivery.body);
           assert.equal(payload.event, 'closing_report_submitted');
           assert.equal(payload.branch, BRANCH_NAME);
+          assert.equal(payload.branchId, 'piano');
           assert.equal(payload.reportId, submitted.body.id);
           assert.equal(payload.dateIsrael, submitted.body.dateIsrael);
           assert.equal(payload.submittedAtIsrael, formatIsraelDateTime(submitted.body.submittedAt));
@@ -520,6 +540,213 @@ test('report submission succeeds when the webhook endpoint times out', async () 
   } finally {
     await webhook.close();
     await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+});
+
+test('seeds the exact HaAri closing checklist without changing Piano', async () => {
+  assert.equal(HAARI_SEED_SECTIONS.length, 9);
+  assert.equal(countSeedTasks(HAARI_SEED_SECTIONS), 89);
+  assert.equal(countSeedPhotos(HAARI_SEED_SECTIONS), 12);
+
+  const piano = (await json('/api/checklist?branch=piano')).body;
+  const haari = await json('/api/checklist?branch=haari');
+  assert.equal(haari.response.status, 200);
+  assert.equal(haari.body.branchId, 'haari');
+  assert.equal(haari.body.branchName, 'גולדה הארי נתניה');
+  assert.equal(haari.body.sections.length, 9);
+  assert.equal(
+    haari.body.sections.reduce((sum, section) => sum + section.tasks.length, 0),
+    89,
+  );
+  assert.equal(haari.body.sections[2].tasks[0].title, 'יישור כוסות לאותו גובה (12 כוסות בשורה).');
+  assert.equal(haari.body.sections[8].title, 'אחמש מוודא');
+  assert.equal(piano.sections[2].tasks[0].title, 'יישור כוסות לאותו גובה (21 כוסות בשורה)');
+  assert.equal(piano.sections[8].title, 'אחמ״ש מוודא');
+
+  const unknown = await json('/api/checklist?branch=unknown');
+  assert.equal(unknown.response.status, 400);
+});
+
+test('submits Piano and HaAri reports, filters by branch, and defaults missing branch to Piano', async () => {
+  if (!managerCookie) {
+    managerCookie = (await login()).cookie;
+  }
+
+  const pianoSubmit = await submitFullClosingReport(baseUrl, {
+    employeeNames: 'עובדי פיאנו',
+    shiftManager: 'מנהל פיאנו',
+    notes: 'סגירת פיאנו',
+  });
+  assert.equal(pianoSubmit.response.status, 201);
+  assert.equal(pianoSubmit.body.branchId, 'piano');
+  assert.equal(pianoSubmit.body.branchName, 'גולדה פיאנו נתניה');
+
+  const haariSubmit = await submitFullClosingReport(baseUrl, {
+    branchId: 'haari',
+    employeeNames: 'עובדי הארי',
+    shiftManager: 'מנהל הארי',
+    notes: 'סגירת הארי',
+  });
+  assert.equal(haariSubmit.response.status, 201);
+  assert.equal(haariSubmit.body.branchId, 'haari');
+  assert.equal(haariSubmit.body.branchName, 'גולדה הארי נתניה');
+
+  const invalid = await json('/api/reports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      employeeNames: 'נועה',
+      shiftManager: 'יואב',
+      branchId: 'unknown',
+      items: [],
+    }),
+  });
+  assert.equal(invalid.response.status, 400);
+  assert.equal(invalid.body.error, 'סניף לא תקין');
+
+  const haariOnly = await json('/api/reports?branch=haari', { cookie: managerCookie });
+  assert.equal(haariOnly.response.status, 200);
+  assert.ok(haariOnly.body.reports.length >= 1);
+  assert.ok(haariOnly.body.reports.every((report) => report.branchId === 'haari'));
+  assert.ok(haariOnly.body.reports.some((report) => report.employeeNames === 'עובדי הארי'));
+  assert.equal(haariOnly.body.reports.find((report) => report.employeeNames === 'עובדי הארי').branchName, 'גולדה הארי נתניה');
+
+  const pianoOnly = await json('/api/reports?branch=piano', { cookie: managerCookie });
+  assert.ok(pianoOnly.body.reports.every((report) => report.branchId === 'piano'));
+  assert.ok(pianoOnly.body.reports.some((report) => report.employeeNames === 'עובדי פיאנו'));
+
+  const haariDetail = await json(`/api/reports/${haariSubmit.body.id}`, { cookie: managerCookie });
+  assert.equal(haariDetail.body.branchId, 'haari');
+  assert.equal(haariDetail.body.branchName, 'גולדה הארי נתניה');
+  assert.equal(haariDetail.body.sections[8].title, 'אחמש מוודא');
+});
+
+test('migrates existing Piano reports when branch columns are missing', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golda-migrate-'));
+  const sqlitePath = path.join(tempDir, 'golda.sqlite');
+  const legacy = new DatabaseSync(sqlitePath);
+  legacy.exec(`
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE sections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      sort_order INTEGER NOT NULL
+    );
+    CREATE TABLE tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      section_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      requires_photo INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL
+    );
+    CREATE TABLE photos (
+      id TEXT PRIMARY KEY,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      original_name TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      submitted_at TEXT NOT NULL,
+      date_israel TEXT NOT NULL,
+      employee_names TEXT NOT NULL,
+      shift_manager TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      snapshot_json TEXT NOT NULL
+    );
+    CREATE TABLE report_photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      report_id INTEGER NOT NULL,
+      photo_id TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      section_title TEXT NOT NULL,
+      task_title TEXT NOT NULL,
+      task_id INTEGER,
+      required INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE manager_sessions (
+      id_hash TEXT PRIMARY KEY,
+      pin_fingerprint TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    INSERT INTO meta (key, value) VALUES ('seeded', '1');
+    INSERT INTO sections (title, sort_order) VALUES ('סגירת מטבח', 1);
+    INSERT INTO reports (submitted_at, date_israel, employee_names, shift_manager, notes, snapshot_json)
+    VALUES (
+      '2026-12-20T20:00:00.000Z',
+      '2026-12-20',
+      'עובד ותיק',
+      'אחמש ותיק',
+      'דוח ישן',
+      '{"sections":[{"id":1,"title":"סגירת מטבח","tasks":[{"id":1,"title":"משימה","requiresPhoto":false,"checked":true,"photos":[]}]}]}'
+    );
+  `);
+  legacy.close();
+
+  try {
+    const app = createApp({ dataDir: tempDir, managerPin: TEST_PIN });
+    const instance = await new Promise((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    const { port } = instance.address();
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      const signedIn = await login(TEST_PIN, url);
+      const reportsResponse = await fetch(`${url}/api/reports`, { headers: { Cookie: signedIn.cookie } });
+      const reportsBody = await reportsResponse.json();
+      assert.equal(reportsResponse.status, 200);
+      assert.equal(reportsBody.reports.length, 1);
+      assert.equal(reportsBody.reports[0].employeeNames, 'עובד ותיק');
+      assert.equal(reportsBody.reports[0].branchId, 'piano');
+      assert.equal(reportsBody.reports[0].branchName, 'גולדה פיאנו נתניה');
+
+      const pianoChecklist = await fetch(`${url}/api/checklist?branch=piano`);
+      const pianoBody = await pianoChecklist.json();
+      assert.equal(pianoBody.sections[0].title, 'סגירת מטבח');
+
+      const haariChecklist = await fetch(`${url}/api/checklist?branch=haari`);
+      const haariBody = await haariChecklist.json();
+      assert.equal(haariBody.sections.length, 9);
+      assert.equal(
+        haariBody.sections.reduce((sum, section) => sum + section.tasks.length, 0),
+        89,
+      );
+    } finally {
+      await new Promise((resolve, reject) => instance.close((error) => (error ? reject(error) : resolve())));
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('sends the HaAri branch name in the webhook payload', async () => {
+  const received = [];
+  const webhook = await listenHttp(async (req, res) => {
+    received.push({
+      method: req.method,
+      headers: req.headers,
+      body: await readRequestBody(req),
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+
+  try {
+    await withEnv({ NOTIFY_WEBHOOK_URL: webhook.url, NOTIFY_WEBHOOK_SECRET: undefined }, async () => {
+      await withTempApp({ managerPin: TEST_PIN }, async (url) => {
+        const submitted = await submitFullClosingReport(url, { branchId: 'haari' });
+        assert.equal(submitted.response.status, 201);
+        await waitFor(() => received.length === 1);
+        const payload = JSON.parse(received[0].body);
+        assert.equal(payload.event, 'closing_report_submitted');
+        assert.equal(payload.branch, 'גולדה הארי נתניה');
+        assert.equal(payload.branchId, 'haari');
+        assert.equal(payload.reportId, submitted.body.id);
+      });
+    });
+  } finally {
+    await webhook.close();
   }
 });
 
