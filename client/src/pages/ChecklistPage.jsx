@@ -344,53 +344,61 @@ export default function ChecklistPage({ branchId: routeBranchId, lockedBranch = 
                           <span className="task-title">{task.title}</span>
                         </label>
 
-                        {task.requiresPhoto ? <span className="photo-required">נדרשת תמונה</span> : null}
+                        {task.requiresPhoto ? (
+                          <>
+                            <span className="photo-required">נדרשת תמונה</span>
 
-                        <div className="photo-actions">
-                          <label className="btn btn-camera">
-                            {uploadingTaskId === task.id ? 'מעלה תמונה…' : photos.length ? 'הוספת תמונה' : 'צילום / העלאה'}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              hidden
-                              disabled={uploadingTaskId === task.id}
-                              onChange={(event) => {
-                                const file = event.target.files?.[0];
-                                event.target.value = '';
-                                handlePhotoSelected(task, file);
-                              }}
-                            />
-                          </label>
-                        </div>
+                            <div className="photo-actions">
+                              <label className="btn btn-camera">
+                                {uploadingTaskId === task.id
+                                  ? 'מעלה תמונה…'
+                                  : photos.length
+                                    ? 'צילום מחדש'
+                                    : 'צילום תמונה'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  capture="environment"
+                                  hidden
+                                  disabled={uploadingTaskId === task.id}
+                                  onChange={(event) => {
+                                    const file = event.target.files?.[0];
+                                    event.target.value = '';
+                                    handlePhotoSelected(task, file);
+                                  }}
+                                />
+                              </label>
+                            </div>
 
-                        {photos.length ? (
-                          <div className="thumb-row">
-                            {photos.map((photo) => (
-                              <div key={photo.id} className="thumb">
-                                <button
-                                  type="button"
-                                  className="thumb-open"
-                                  onClick={() =>
-                                    setLightbox({
-                                      url: photo.url,
-                                      taskTitle: task.title,
-                                      sectionTitle: section.title,
-                                    })
-                                  }
-                                >
-                                  <img src={photo.url} alt={`תמונה עבור ${task.title}`} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="thumb-remove"
-                                  onClick={() => removeTaskPhoto(task.id, photo)}
-                                >
-                                  הסרה
-                                </button>
+                            {photos.length ? (
+                              <div className="thumb-row">
+                                {photos.map((photo) => (
+                                  <div key={photo.id} className="thumb">
+                                    <button
+                                      type="button"
+                                      className="thumb-open"
+                                      onClick={() =>
+                                        setLightbox({
+                                          url: photo.url,
+                                          taskTitle: task.title,
+                                          sectionTitle: section.title,
+                                        })
+                                      }
+                                    >
+                                      <img src={photo.url} alt={`תמונה עבור ${task.title}`} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="thumb-remove"
+                                      onClick={() => removeTaskPhoto(task.id, photo)}
+                                    >
+                                      הסרה
+                                    </button>
+                                  </div>
+                                ))}
                               </div>
-                            ))}
-                          </div>
+                            ) : null}
+                          </>
                         ) : null}
                       </article>
                     );
